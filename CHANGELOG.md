@@ -86,6 +86,10 @@ All notable changes to Copper for KiCad are documented here. The format follows
 
 ### Fixed
 
+- Placing a part by LCSC number (`sch_apply` `place`) no longer re-converts it: when the project's
+  `copper-lcsc` library already holds a symbol stamped with that LCSC number, the symbol and its footprint
+  are used as they are and nothing under `libs/` is rewritten, so a hand-corrected symbol, footprint or 3D
+  model survives placement. Re-conversion stays one call away through `parts_import` (or `prefer='easyeda'`).
 - `pcb_route`: a via that Freerouting gave a Power-class net with the smaller signal padstack no longer comes back
   with its class's larger drill, which left a 0.6/0.4 mm via with a 0.1 mm annular ring and a DRC error. On the
   106-part board, round 1 left 12 to 15 such errors. The via now keeps its padstack's drill

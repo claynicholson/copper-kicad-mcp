@@ -386,6 +386,23 @@ def part_record(lcsc: str, live: bool = True, fresh: bool = False) -> dict:
     return rec or {}
 
 
+def _library_symbol_for_lcsc(pr: Project, code: str) -> dict | None:
+    """Symbol already in the project's copper-lcsc library whose LCSC field is `code` →
+    {'name', 'lib_id', 'footprint', 'value', 'fields'}, or None."""
+    path = lib_paths(pr)["sym"]
+    try:
+        tree = sexpr.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for s in sexpr.find_all(tree, "symbol"):
+        props = {str(p[1]): str(p[2]) for p in sexpr.find_all(s, "property") if len(p) >= 3}
+        if props.get("LCSC") == code:
+            name = str(s[1])
+            return {"name": name, "lib_id": f"{LIB}:{name}", "footprint": props.get("Footprint") or "",
+                    "value": props.get("Value") or name, "fields": props}
+    return None
+
+
 def resolve_lcsc(pr: Project, lcsc: str, prefer: str = "auto", with_3d: bool = True, live: bool = True,
                  overwrite: bool = False, fresh: bool = False) -> dict:
     """C-number → {'lcsc','lib_id','footprint','value','fields':{…},'basic','source', …}.
@@ -404,6 +421,23 @@ def resolve_lcsc(pr: Project, lcsc: str, prefer: str = "auto", with_3d: bool = T
     if not code:
         raise ToolError(f"'{lcsc}' is not an LCSC part number", code="BAD_ARGUMENT",
                         fix="pass a C-number like 'C25804' (find one with parts_search)")
+    # Placing by LCSC number (prefer='auto', no explicit refresh) reuses the project library's symbol for
+    # the part as it is: a re-conversion must never rewrite files a hand-correction fixed (#3). Refreshing
+    # stays available through parts_import (fresh=True) or prefer='easyeda'.
+    if prefer == "auto" and not overwrite and not fresh:
+        kept = _library_symbol_for_lcsc(pr, code)
+        if kept is not None:
+            fields = dict(kept["fields"], LCSC=code)
+            return {"lcsc": code, "value": kept["value"], "basic": False, "preferred": False,
+                    "class": fields.get("JLC Class") or "", "mpn": fields.get("MPN") or "",
+                    "package": None, "stock": None, "stock_source": None,
+                    "lib_id": kept["lib_id"], "footprint": kept["footprint"], "fields": fields,
+                    "source": "project-library", "symbol_source": "converted", "footprint_source": "converted",
+                    "warnings": [], "files_written": [],
+                    "selection": {"chosen": kept["lib_id"], "symbol": "project-library",
+                                  "footprint": "project-library", "tried": []},
+                    "why": (f"already in the project library as {kept['lib_id']} — used as it is; "
+                            f"class/stock are re-checked by parts_source_bom / fab")}
     # fresh=True (parts_import): live JLC class/stock, same numbers parts_search shows; placement keeps the
     # instant offline record (stock is re-checked by parts_source_bom / fab anyway)
     rec = part_record(code, live=live, fresh=fresh and live)

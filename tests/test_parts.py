@@ -277,6 +277,99 @@ def test_easyeda_import_usb_c():
         shutil.rmtree(pr.dir, ignore_errors=True)
 
 
+# ── overwrite=False protects hand-corrected library files (#3) ───────────
+def _fake_easyeda_part():
+    """A canned EasyEDA conversion so the importer's write logic can be tested offline."""
+    code = "C262569"
+    comp = {"title": "AFC07-S30FCA-00", "description": "FPC connector",
+            "dataStr": {"head": {"c_para": {"Manufacturer Part": "AFC07-S30FCA-00", "Manufacturer": "JUSHUO",
+                                             "package": "FPC-SMD", "pre": "J1"}}},
+            "packageDetail": {"title": "FPC-SMD_AFC07", "uuid": "pkg-uuid-1"}}
+    rec = {"lcsc": code, "mfr": "AFC07-S30FCA-00", "manufacturer": "JUSHUO", "package": "FPC-SMD",
+           "description": "FPC connector", "basic": False, "preferred": False, "kind": "connector",
+           "typed": {}, "datasheet": "", "class": "Extended", "stock": None, "stock_source": None}
+    fields = {"LCSC": code, "MPN": "AFC07-S30FCA-00", "Manufacturer": "JUSHUO", "Datasheet": "",
+              "Description": "FPC connector", "JLC Class": "Extended"}
+    base = {"lcsc": code, "value": "AFC07-S30FCA-00", "basic": False, "preferred": False, "class": "Extended",
+            "mpn": "AFC07-S30FCA-00", "package": "FPC-SMD", "stock": None, "stock_source": None}
+
+    def fake_build_footprint(comp, name, descr="", tags=""):
+        return (f'(footprint "{name}" (layer "F.Cu") (descr "{descr}") (tags "{tags}"))\n',
+                {"pads": ["1", "2"], "pad_count": 2, "through_hole": False,
+                 "courtyard_mm": [0, 0, 1, 1], "model": None, "edge_cuts": None})
+
+    def fake_build_symbol(comp, name, fields, footprint="", kind=""):
+        from copper_kicad import sexpr
+        sym = [sexpr.Sym("symbol"), name,
+               [sexpr.Sym("property"), "Value", fields.get("MPN") or name],
+               [sexpr.Sym("property"), "Footprint", footprint],
+               [sexpr.Sym("property"), "LCSC", code],
+               [sexpr.Sym("property"), "MPN", fields.get("MPN") or ""]]
+        return sym, {"pins": {"1": "P1", "2": "P2"}, "units": 1, "duplicate_pin_numbers": False}
+
+    return code, comp, rec, fields, base, fake_build_footprint, fake_build_symbol
+
+
+def test_regress_place_reuses_library_symbol_and_writes_nothing():
+    """#3: placing a part by LCSC number uses the project library's symbol as it is, so a
+    hand-corrected symbol/footprint/3D model is never clobbered by a plain place."""
+    code, comp, rec, fields, base, fake_fp, fake_sym = _fake_easyeda_part()
+    orig_fp, orig_sym = E.build_footprint, E.build_symbol
+    E.build_footprint, E.build_symbol = fake_fp, fake_sym
+    pr = _project()
+    try:
+        r1 = importer._import_easyeda(pr, code, comp, rec, dict(fields), dict(base), [], False, False)
+        fp_file = Path(r1["libs"]["fp"]) / (r1["footprint"].split(":")[1] + ".kicad_mod")
+        sym_file = Path(r1["libs"]["sym"])
+        # hand-correct both files, as a user fixing a supplier conversion would
+        fp_file.write_text(fp_file.read_text(encoding="utf-8") + "; hand-fixed pad order\n", encoding="utf-8")
+        sym_file.write_text(sym_file.read_text(encoding="utf-8").replace(
+            f'(property "MPN" "{rec["mfr"]}")', f'(property "MPN" "{rec["mfr"]} ; hand-renamed pads")'),
+            encoding="utf-8")
+        # the place path (prefer='auto', no fresh, no overwrite) reuses the library symbol...
+        r2 = importer.resolve_lcsc(pr, code, live=False)
+        assert r2["lib_id"] == r1["lib_id"] and r2["source"] == "project-library", r2
+        assert r2["footprint"] == r1["footprint"] and r2["files_written"] == [], r2
+        assert r2["fields"]["LCSC"] == code
+        # ...and both hand-corrected files are untouched
+        assert fp_file.read_text(encoding="utf-8").endswith("; hand-fixed pad order\n")
+        assert "hand-renamed pads" in sym_file.read_text(encoding="utf-8")
+        # an explicit refresh (what parts_import passes) still re-converts and rewrites
+        orig_record, orig_fetch = importer.part_record, E.fetch
+        importer.part_record = lambda c, live=True, fresh=False: dict(rec)
+        E.fetch = lambda c: comp
+        try:
+            r3 = importer.resolve_lcsc(pr, code, live=False, fresh=True)
+        finally:
+            importer.part_record, E.fetch = orig_record, orig_fetch
+        assert r3["source"] == "easyeda" and str(fp_file) in r3["files_written"], r3["files_written"]
+        assert not fp_file.read_text(encoding="utf-8").endswith("; hand-fixed pad order\n")
+        assert "hand-renamed pads" not in sym_file.read_text(encoding="utf-8")
+    finally:
+        E.build_footprint, E.build_symbol = orig_fp, orig_sym
+        shutil.rmtree(pr.dir, ignore_errors=True)
+
+
+def test_regress_library_lookup_matches_lcsc_field_only():
+    """#3: the reuse check keys on the stamped LCSC property, not the symbol name."""
+    code, comp, rec, fields, base, fake_fp, fake_sym = _fake_easyeda_part()
+    orig_fp, orig_sym = E.build_footprint, E.build_symbol
+    E.build_footprint, E.build_symbol = fake_fp, fake_sym
+    pr = _project()
+    try:
+        importer._import_easyeda(pr, code, comp, rec, dict(fields), dict(base), [], False, False)
+        assert importer._library_symbol_for_lcsc(pr, code)["lib_id"].startswith("copper-lcsc:")
+        assert importer._library_symbol_for_lcsc(pr, "C999") is None
+        empty = _project()
+        try:
+            assert importer._library_symbol_for_lcsc(empty, code) is None
+        finally:
+            shutil.rmtree(empty.dir, ignore_errors=True)
+    finally:
+        E.build_footprint, E.build_symbol = orig_fp, orig_sym
+        shutil.rmtree(pr.dir, ignore_errors=True)
+
+
 # ── regressions found by the skeptical-tester pass ───────────────────────
 def test_regress_spec_parsing():
     # '10 kOhm' used to parse as a bare '10' + keyword 'kohm' and pick a 100nF capacitor
