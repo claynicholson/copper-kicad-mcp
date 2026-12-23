@@ -213,6 +213,33 @@ def test_gate_leaves_project_untouched():
     assert _tree_listing(d) == listing
 
 
+def test_gate_stages_all_top_level_sheets():
+    """KiCad 10 can list independent roots in the project without a sheet symbol in the main file."""
+    pr = Project(TMP / "roots", "main")
+    pr.dir.mkdir(exist_ok=True)
+    resistor = Schematic.load(DATA / "c3-devboard/c3-devboard.kicad_sch").lib_symbol("Device:R")
+    roots = []
+    for i, name in enumerate(("main", "power", "display"), 1):
+        path = pr.dir / f"{name}.kicad_sch"
+        sch = Schematic.new(path, pr.name)
+        sexpr.find(sch.tree, "lib_symbols").append(resistor)
+        part = sch.add_symbol("Device:R", "Device:R", f"R{i}", (50.8, 50.8))
+        sch.add_label("VREF", part.pins_world()[0]["xy"], kind="global")
+        path.write_text(sch.text(), encoding="utf-8")
+        roots.append({"filename": path.name, "name": name, "uuid": sch.uuid})
+    pr.pro.write_text(json.dumps({"schematic": {"top_level_sheets": roots}}), encoding="utf-8")
+    original = gate.canon(gate.export_tree(pr.sch))
+    assert set(original["components"]) == {"R1", "R2", "R3"}
+    assert "VREF" in original["nets"]
+    b = gate.baseline(pr, pr.sch, with_erc=False)
+    try:
+        assert b.canon == original
+    finally:
+        b.close()
+    (pr.dir / "power.kicad_sch").unlink()
+    assert _code(lambda: gate.stage(pr)) == "LAYOUT_UNSUPPORTED"
+
+
 def test_duplicate_refs_refused():
     pr = _board("c3-devboard", "dup")
     t = pr.sch.read_text(encoding="utf-8")

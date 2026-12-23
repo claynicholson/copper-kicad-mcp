@@ -64,14 +64,43 @@ def _inside(f: Path, d: Path) -> Path | None:
         return None
 
 
+def _sheet_roots(pr) -> list[Path]:
+    """KiCad 10 can list independent roots in the project, unreachable from the main sheet."""
+    roots = [pr.sch]
+    if pr.pro.is_file():
+        try:
+            data = json.loads(pr.pro.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as e:
+            raise unsupported(f"could not read the sheet list from {pr.pro.name}: {e}") from e
+        for entry in (data.get("schematic") or {}).get("top_level_sheets") or []:
+            name = entry.get("filename")
+            if not name:
+                continue
+            f = pr.dir / name.replace("\\", "/")
+            if _inside(f, pr.dir) is None:
+                raise unsupported(f"top-level sheet {name} cannot be checked in isolation",
+                                  "keep all top-level sheets inside the project folder")
+            if f not in roots:
+                roots.append(f)
+    return roots
+
+
 def project_files(pr) -> list[Path]:
     """Every file the netlist / ERC of the project depends on: all sheet files, the project file, the project
     symbol table and the symbol libraries it points to inside the project folder. Not .kicad_prl / .kicad_pcb."""
-    out = list(O.sheet_files(pr))
-    for h in O.hierarchy(pr):
-        if h["file"].exists() and _inside(h["file"], pr.dir) is None:
-            raise unsupported(f"sheet file {h['file'].name} lies outside the project folder; it cannot be checked "
-                              f"in isolation", "move the sheet file into the project folder")
+    out = []
+    for root in _sheet_roots(pr):
+        sheets = O.hierarchy(pr, root)
+        if not sheets:
+            raise unsupported(f"cannot read top-level sheet {root.name}")
+        for h in sheets:
+            f = h["file"]
+            if not f.exists():
+                continue
+            if _inside(f, pr.dir) is None:
+                raise unsupported(f"sheet file {f.name} lies outside the project folder; it cannot be checked "
+                                  f"in isolation", "move the sheet file into the project folder")
+            out.append(f)
     for f in (pr.pro, pr.dir / "sym-lib-table"):
         if f.exists():
             out.append(f)
@@ -97,9 +126,10 @@ def project_files(pr) -> list[Path]:
 
 def stage(pr, replace: dict | None = None) -> Path:
     """Copy the project into a fresh temp dir, keeping relative paths; `replace` maps a file to new text."""
+    files = project_files(pr)
     td = Path(tempfile.mkdtemp(prefix="copper-gate-", dir=str(stage_root())))
     rep = {str(Path(k).resolve()).lower(): v for k, v in (replace or {}).items()}
-    for f in project_files(pr):
+    for f in files:
         rel = _inside(f, pr.dir)
         dst = td / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
