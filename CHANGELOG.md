@@ -86,6 +86,9 @@ All notable changes to Copper for KiCad are documented here. The format follows
 
 ### Fixed
 
+- `sch_tidy` now copies every top-level schematic and its child sheets into the validation project.
+  On KiCad 10 projects with independent sheets, missing copies could make KiCad report duplicate
+  references even when the original project had none ([#5](https://github.com/claynicholson/copper-kicad-mcp/issues/5)).
 - Placing a part by LCSC number (`sch_apply` `place`) no longer re-converts it: when the project's
   `copper-lcsc` library already holds a symbol stamped with that LCSC number, the symbol and its footprint
   are used as they are and nothing under `libs/` is rewritten, so a hand-corrected symbol, footprint or 3D

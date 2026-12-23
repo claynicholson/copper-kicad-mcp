@@ -2259,17 +2259,16 @@ def _scan_file(f: Path) -> dict | None:
     return info
 
 
-def hierarchy(pr) -> list[dict]:
+def hierarchy(pr, root_file: Path | None = None) -> list[dict]:
     """Every sheet INSTANCE: [{'file': Path, 'path': '/root-uuid/…', 'name': sheet name, 'parent': Path|None,
     'pins': sheet-pin names on the parent's sheet symbol}] — root first, breadth-first."""
     out = []
-    if not pr.sch.exists():
-        return out
-    root = _scan_file(pr.sch)
+    f = root_file or pr.sch
+    root = _scan_file(f)
     if root is None:
         return out
-    out.append({"file": pr.sch, "path": f"/{root['uuid']}", "name": "", "parent": None, "pins": set()})
-    todo = [(pr.sch, f"/{root['uuid']}", 0)]
+    out.append({"file": f, "path": f"/{root['uuid']}", "name": "", "parent": None, "pins": set()})
+    todo = [(f, f"/{root['uuid']}", 0)]
     while todo and len(out) < 2000:
         f, path, depth = todo.pop(0)
         info = _scan_file(f)
